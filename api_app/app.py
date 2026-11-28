@@ -84,8 +84,16 @@ async def root():
     collections = {}
     for collection_name in collection_names:
         collection = db.get_collection(collection_name)
+        shard_document_counts = {}
+        try:
+            async for stats in collection.aggregate([{"$collStats": {"count": {}}}]):
+                shard_name = stats.get("shard", "unsharded")
+                shard_document_counts[shard_name] = stats.get("count", 0)
+        except errors.OperationFailure:
+            pass
         collections[collection_name] = {
-            "documents_count": await collection.count_documents({})
+            "documents_count": await collection.count_documents({}),
+            "shard_document_counts": shard_document_counts,
         }
     try:
         replica_status = await client.admin.command("replSetGetStatus")
@@ -99,11 +107,15 @@ async def root():
     replicaset_name = topology_description.replica_set_name
 
     shards = None
+    shard_replica_counts = None
     if topology_type == "Sharded":
         shards_list = await client.admin.command("listShards")
         shards = {}
+        shard_replica_counts = {}
         for shard in shards_list.get("shards", {}):
             shards[shard["_id"]] = shard["host"]
+            members = shard["host"].split("/", maxsplit=1)[-1].split(",")
+            shard_replica_counts[shard["_id"]] = len(members)
 
     cache_enabled = False
     if REDIS_URL:
@@ -121,6 +133,7 @@ async def root():
         "mongo_is_mongos": client.is_mongos,
         "collections": collections,
         "shards": shards,
+        "shard_replica_counts": shard_replica_counts,
         "cache_enabled": cache_enabled,
         "status": "OK",
     }
